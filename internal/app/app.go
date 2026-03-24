@@ -281,10 +281,9 @@ func (m *Model) adjustControl(idx, delta int) {
 	}
 
 	if c.isVolume {
-		if err := system.SetVolume(newVal); err == nil {
-			c.value = newVal
-			m.Config.Update(func(cfg *config.Config) { cfg.Audio.LastVolume = newVal })
-		}
+		c.value = newVal // update UI immediately
+		system.SetVolumeAsync(newVal) // fire-and-forget
+		m.Config.Update(func(cfg *config.Config) { cfg.Audio.LastVolume = newVal })
 	} else if m.DisplayMgr != nil {
 		if err := m.DisplayMgr.SetBrightness(c.dispIdx, newVal); err == nil {
 			c.value = newVal
@@ -306,10 +305,9 @@ func (m *Model) setControl(idx, percent int) {
 	}
 
 	if c.isVolume {
-		if err := system.SetVolume(percent); err == nil {
-			c.value = percent
-			m.Config.Update(func(cfg *config.Config) { cfg.Audio.LastVolume = percent })
-		}
+		c.value = percent
+		system.SetVolumeAsync(percent)
+		m.Config.Update(func(cfg *config.Config) { cfg.Audio.LastVolume = percent })
 	} else if m.DisplayMgr != nil {
 		if err := m.DisplayMgr.SetBrightness(c.dispIdx, percent); err == nil {
 			c.value = percent
