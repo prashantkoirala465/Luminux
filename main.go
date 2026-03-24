@@ -1,38 +1,32 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"os"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala/luminux/internal/app"
+	"github.com/prashantkoirala/luminux/internal/config"
+	"github.com/prashantkoirala/luminux/internal/system"
 )
 
-type model struct {
-	currentTheme theme.Theme
-}
-
-func (m model) Init() tea.Cmd {
-	return nil
-}
-
-func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	switch msg := msg.(type) {
-	case tea.KeyPressMsg:
-		if msg.String() == "q" {
-			return m, tea.Quit
-		}
-	}
-	return m, nil
-}
-
-func (m model) View() tea.View {
-	return tea.NewView(fmt.Sprintf("Luminux — Theme: %s\n\nPress q to quit.", m.currentTheme.Name))
-}
+var debug = flag.Bool("debug", false, "Enable debug logging to ~/.config/luminux/debug.log")
 
 func main() {
-	m := model{currentTheme: theme.TokyoNight}
+	flag.Parse()
+
+	cfg, err := config.NewManager()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error loading config: %v\n", err)
+		os.Exit(1)
+	}
+
+	system.InitDebugLog(*debug)
+
+	m := app.New(cfg)
 	p := tea.NewProgram(m)
+
 	if _, err := p.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
