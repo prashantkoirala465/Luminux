@@ -21,7 +21,8 @@ cover.out
 *~
 .DS_Store
 
-# Superpowers brainstorm artifacts
+# Claude / AI tooling
+.claude/
 .superpowers/
 
 # Debug logs
