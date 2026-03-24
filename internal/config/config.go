@@ -8,7 +8,7 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala465/luminux/internal/theme"
 )
 
 const configDir = ".config/luminux"

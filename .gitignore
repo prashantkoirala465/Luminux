@@ -1,3 +1,28 @@
+# Binaries
 luminux
 helpers/brightness-helper
+
+# Build artifacts
+*.exe
+*.dll
+*.so
+*.dylib
+
+# Test
+*.test
+*.out
+cover.out
+
+# IDE / Editor
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Superpowers brainstorm artifacts
 .superpowers/
+
+# Debug logs
+debug.log

@@ -1,9 +1,9 @@
 package sections
 
 import (
-	"github.com/prashantkoirala/luminux/internal/components"
-	"github.com/prashantkoirala/luminux/internal/system"
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala465/luminux/internal/components"
+	"github.com/prashantkoirala465/luminux/internal/system"
+	"github.com/prashantkoirala465/luminux/internal/theme"
 )
 
 // AudioModel manages the volume control.

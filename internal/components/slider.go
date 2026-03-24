@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	lipgloss "charm.land/lipgloss/v2"
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala465/luminux/internal/theme"
 )
 
 // Unicode block characters for smooth slider rendering (8 levels per cell).

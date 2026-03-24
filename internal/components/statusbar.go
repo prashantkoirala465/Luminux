@@ -2,7 +2,7 @@ package components
 
 import (
 	lipgloss "charm.land/lipgloss/v2"
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala465/luminux/internal/theme"
 )
 
 // StatusBarModel holds status bar state.

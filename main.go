@@ -6,9 +6,9 @@ import (
 	"os"
 
 	tea "charm.land/bubbletea/v2"
-	"github.com/prashantkoirala/luminux/internal/app"
-	"github.com/prashantkoirala/luminux/internal/config"
-	"github.com/prashantkoirala/luminux/internal/system"
+	"github.com/prashantkoirala465/luminux/internal/app"
+	"github.com/prashantkoirala465/luminux/internal/config"
+	"github.com/prashantkoirala465/luminux/internal/system"
 )
 
 var debug = flag.Bool("debug", false, "Enable debug logging to ~/.config/luminux/debug.log")

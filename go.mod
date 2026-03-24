@@ -1,4 +1,4 @@
-module github.com/prashantkoirala/luminux
+module github.com/prashantkoirala465/luminux
 
 go 1.26.1
 

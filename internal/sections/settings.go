@@ -6,8 +6,8 @@ import (
 	"strings"
 
 	lipgloss "charm.land/lipgloss/v2"
-	"github.com/prashantkoirala/luminux/internal/config"
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala465/luminux/internal/config"
+	"github.com/prashantkoirala465/luminux/internal/theme"
 )
 
 // SettingsModel manages the settings view.

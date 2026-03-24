@@ -6,8 +6,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
-	"github.com/prashantkoirala/luminux/internal/system"
-	"github.com/prashantkoirala/luminux/internal/theme"
+	"github.com/prashantkoirala465/luminux/internal/system"
+	"github.com/prashantkoirala465/luminux/internal/theme"
 )
 
 // InstallMsg is sent when a dependency install completes.
