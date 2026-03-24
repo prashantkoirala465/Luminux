@@ -1,43 +1,49 @@
 package app
 
 import (
+	"fmt"
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	lipgloss "charm.land/lipgloss/v2"
 	"github.com/prashantkoirala/luminux/internal/components"
 	"github.com/prashantkoirala/luminux/internal/config"
-	"github.com/prashantkoirala/luminux/internal/sections"
 	"github.com/prashantkoirala/luminux/internal/system"
 	"github.com/prashantkoirala/luminux/internal/theme"
 )
 
-// pollTickMsg is sent on each poll interval.
 type pollTickMsg time.Time
+
+// control is a single adjustable item in the flat control list.
+type control struct {
+	label    string
+	tag      string // "Built-in", "DDC", etc.
+	value    int    // 0-100
+	muted    bool
+	isVolume bool
+	dispIdx  int // index into DisplayManager, -1 for volume
+	errMsg   string
+}
 
 // Model is the root application model.
 type Model struct {
-	// Core state
 	Config  *config.Manager
 	Theme   theme.Theme
 	VimMode bool
 	Width   int
 	Height  int
 
-	// Installer (pre-main UI)
 	Installer  InstallerModel
 	Installing bool
 
-	// Display manager
 	DisplayMgr *system.DisplayManager
 
-	// Sections
-	Sidebar   components.SidebarModel
-	Displays  sections.DisplaysModel
-	Audio     sections.AudioModel
-	Settings  sections.SettingsModel
-	StatusBar components.StatusBarModel
-	Help      components.HelpModel
+	// Flat list of all controls (displays + volume)
+	controls []control
+	focused  int
+
+	Help components.HelpModel
 }
 
 // New creates a new app model.
@@ -54,27 +60,60 @@ func New(cfg *config.Manager) Model {
 		VimMode:    vimMode,
 		Installer:  installer,
 		Installing: !installer.Done,
-		Sidebar:    components.NewSidebar(),
-		Audio:      sections.NewAudioModel(),
-		Settings:   sections.NewSettingsModel(cfg.Path()),
-		StatusBar:  components.StatusBarModel{VimMode: vimMode, ThemeName: t.Name},
 		Help:       components.HelpModel{VimMode: vimMode},
 	}
 
-	// If all deps already installed, initialize display manager immediately
 	if installer.Done {
 		m.DisplayMgr = system.NewDisplayManager()
-		m.Displays = sections.NewDisplaysModel(m.DisplayMgr)
+		m.rebuildControls()
 	}
 
 	return m
+}
+
+// rebuildControls refreshes the flat control list from system state.
+func (m *Model) rebuildControls() {
+	var controls []control
+
+	// Add all displays
+	if m.DisplayMgr != nil {
+		for i, d := range m.DisplayMgr.GetAll() {
+			controls = append(controls, control{
+				label:   d.Name,
+				tag:     d.Type.String(),
+				value:   d.Brightness,
+				dispIdx: i,
+				errMsg:  d.Error,
+			})
+		}
+	}
+
+	// Add volume
+	vol, err := system.GetVolume()
+	vc := control{
+		label:    "Volume",
+		tag:      "",
+		value:    vol.Volume,
+		muted:    vol.Muted,
+		isVolume: true,
+		dispIdx:  -1,
+	}
+	if err != nil {
+		vc.errMsg = err.Error()
+	}
+	controls = append(controls, vc)
+
+	m.controls = controls
+	if m.focused >= len(controls) {
+		m.focused = 0
+	}
 }
 
 func (m Model) Init() tea.Cmd {
 	if m.Installing {
 		return m.Installer.StartInstalls()
 	}
-	return tea.Batch(pollTick(m.Config.Get().PollInterval))
+	return pollTick(m.Config.Get().PollInterval)
 }
 
 func pollTick(intervalSec int) tea.Cmd {
@@ -92,31 +131,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.Installer.Height = msg.Height
 		m.Help.Width = msg.Width
 		m.Help.Height = msg.Height
-		m.StatusBar.Width = msg.Width
-		// Update slider widths based on available space
-		sliderW := msg.Width - m.Sidebar.Width - 12 // padding + brackets + value
-		if sliderW < 10 {
-			sliderW = 10
-		}
-		if sliderW > 60 {
-			sliderW = 60
-		}
-		m.Displays.SliderWidth = sliderW
-		m.Audio.SliderWidth = sliderW
 		return m, nil
 
 	case InstallMsg:
 		m.Installer.Update(msg)
 		if m.Installer.Done {
 			m.Installing = false
-			// Initialize display manager now that deps are available
 			m.DisplayMgr = system.NewDisplayManager()
-			m.Displays = sections.NewDisplaysModel(m.DisplayMgr)
-			// Check for permissions errors on brightness reads
+			m.rebuildControls()
 			_, err := system.GetBuiltinBrightness()
 			if err != nil && system.IsPermissionError(err) {
 				m.Installer.PermissionError = true
-				m.Installing = true // stay on installer screen
+				m.Installing = true
 				return m, nil
 			}
 			return m, pollTick(m.Config.Get().PollInterval)
@@ -125,38 +151,38 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case pollTickMsg:
 		if m.DisplayMgr != nil {
-			m.Displays.RefreshDisplays(m.DisplayMgr)
+			m.DisplayMgr.Refresh()
+			m.rebuildControls()
 		}
 		return m, pollTick(m.Config.Get().PollInterval)
 
 	case tea.KeyPressMsg:
-		// Quit always works
 		if msg.String() == "q" && !m.Help.Visible {
 			m.Config.Flush()
 			return m, tea.Quit
 		}
-
-		// Installing — only allow quit
 		if m.Installing {
 			return m, nil
 		}
-
-		// Help overlay captures all keys except ? and q
 		if m.Help.Visible {
 			if msg.String() == "?" || msg.String() == "escape" {
 				m.Help.Visible = false
 			}
 			return m, nil
 		}
-
 		action := ResolveAction(msg, m.VimMode)
 		return m.handleAction(action, msg)
 
-	case tea.MouseClickMsg:
-		return m.handleMouseClick(msg)
-
 	case tea.MouseWheelMsg:
-		return m.handleMouseWheel(msg)
+		// Scroll adjusts focused control
+		if len(m.controls) > 0 && m.focused < len(m.controls) {
+			delta := 1
+			if msg.Button == tea.MouseWheelDown {
+				delta = -1
+			}
+			m.adjustControl(m.focused, delta)
+		}
+		return m, nil
 	}
 
 	return m, nil
@@ -172,96 +198,68 @@ func (m Model) handleAction(action Action, msg tea.KeyPressMsg) (tea.Model, tea.
 		m.Help.Visible = !m.Help.Visible
 		return m, nil
 
-	case ActionNextSection:
-		next := (int(m.Sidebar.Active) + 1) % 3
-		m.Sidebar.Active = components.Section(next)
-		return m, nil
-
 	case ActionCycleTheme:
 		newTheme := theme.NextTheme(m.Theme.Name)
 		m.Theme = newTheme
-		m.StatusBar.ThemeName = newTheme.Name
-		m.Config.Update(func(c *config.Config) {
-			c.Theme = newTheme.Name
-		})
+		m.Config.Update(func(c *config.Config) { c.Theme = newTheme.Name })
+		return m, nil
+
+	case ActionNextSection:
+		// Tab cycles through controls
+		if len(m.controls) > 0 {
+			m.focused = (m.focused + 1) % len(m.controls)
+		}
 		return m, nil
 
 	case ActionNavUp:
-		switch m.Sidebar.Active {
-		case components.SectionDisplays:
-			m.Displays.NavUp()
-		case components.SectionSettings:
-			m.Settings.NavUp()
+		if m.focused > 0 {
+			m.focused--
 		}
 		return m, nil
 
 	case ActionNavDown:
-		switch m.Sidebar.Active {
-		case components.SectionDisplays:
-			m.Displays.NavDown()
-		case components.SectionSettings:
-			m.Settings.NavDown()
+		if m.focused < len(m.controls)-1 {
+			m.focused++
 		}
 		return m, nil
 
 	case ActionDecrease:
-		// Settings section: h/l or <-/-> toggles input mode when focused on input mode row
-		if m.Sidebar.Active == components.SectionSettings && m.Settings.FocusedIndex == 1 {
-			m.VimMode = !m.VimMode
-			m.Help.VimMode = m.VimMode
-			m.StatusBar.VimMode = m.VimMode
-			mode := "vim"
-			if !m.VimMode {
-				mode = "standard"
-			}
-			m.Config.Update(func(c *config.Config) {
-				c.InputMode = mode
-			})
-			return m, nil
-		}
-		return m.adjustCurrent(-1), nil
+		m.adjustControl(m.focused, -1)
+		return m, nil
 
 	case ActionIncrease:
-		if m.Sidebar.Active == components.SectionSettings && m.Settings.FocusedIndex == 1 {
-			m.VimMode = !m.VimMode
-			m.Help.VimMode = m.VimMode
-			m.StatusBar.VimMode = m.VimMode
-			mode := "vim"
-			if !m.VimMode {
-				mode = "standard"
-			}
-			m.Config.Update(func(c *config.Config) {
-				c.InputMode = mode
-			})
-			return m, nil
-		}
-		return m.adjustCurrent(1), nil
+		m.adjustControl(m.focused, 1)
+		return m, nil
 
 	case ActionDecreaseLarge:
-		return m.adjustCurrent(-10), nil
+		m.adjustControl(m.focused, -10)
+		return m, nil
 
 	case ActionIncreaseLarge:
-		return m.adjustCurrent(10), nil
+		m.adjustControl(m.focused, 10)
+		return m, nil
 
 	case ActionQuickSet:
 		val := QuickSetValue(msg.String())
 		if val >= 0 {
-			return m.setCurrent(val), nil
+			m.setControl(m.focused, val)
 		}
 		return m, nil
 
 	case ActionToggleMute:
-		if m.Sidebar.Active == components.SectionAudio {
-			m.Audio.ToggleMute()
-			m.Config.Update(func(c *config.Config) {
-				c.Audio.LastMuted = m.Audio.Muted
-			})
+		if m.focused < len(m.controls) && m.controls[m.focused].isVolume {
+			newMuted := !m.controls[m.focused].muted
+			if err := system.SetMute(newMuted); err == nil {
+				m.controls[m.focused].muted = newMuted
+				m.Config.Update(func(c *config.Config) { c.Audio.LastMuted = newMuted })
+			}
 		}
 		return m, nil
 
 	case ActionRefresh:
 		if m.DisplayMgr != nil {
-			m.Displays.RefreshDisplays(m.DisplayMgr)
+			m.DisplayMgr.Refresh()
+			m.rebuildControls()
 		}
 		return m, nil
 	}
@@ -269,58 +267,69 @@ func (m Model) handleAction(action Action, msg tea.KeyPressMsg) (tea.Model, tea.
 	return m, nil
 }
 
-func (m Model) adjustCurrent(delta int) Model {
-	switch m.Sidebar.Active {
-	case components.SectionDisplays:
-		if m.DisplayMgr != nil {
-			m.Displays.AdjustFocused(m.DisplayMgr, delta)
+func (m *Model) adjustControl(idx, delta int) {
+	if idx < 0 || idx >= len(m.controls) {
+		return
+	}
+	c := &m.controls[idx]
+	newVal := c.value + delta
+	if newVal < 0 {
+		newVal = 0
+	}
+	if newVal > 100 {
+		newVal = 100
+	}
+
+	if c.isVolume {
+		if err := system.SetVolume(newVal); err == nil {
+			c.value = newVal
+			m.Config.Update(func(cfg *config.Config) { cfg.Audio.LastVolume = newVal })
+		}
+	} else if m.DisplayMgr != nil {
+		if err := m.DisplayMgr.SetBrightness(c.dispIdx, newVal); err == nil {
+			c.value = newVal
 			m.saveDisplayConfig()
 		}
-	case components.SectionAudio:
-		m.Audio.Adjust(delta)
-		m.Config.Update(func(c *config.Config) {
-			c.Audio.LastVolume = m.Audio.Volume
-		})
 	}
-	return m
 }
 
-func (m Model) setCurrent(percent int) Model {
-	switch m.Sidebar.Active {
-	case components.SectionDisplays:
-		if m.DisplayMgr != nil {
-			m.Displays.SetFocused(m.DisplayMgr, percent)
+func (m *Model) setControl(idx, percent int) {
+	if idx < 0 || idx >= len(m.controls) {
+		return
+	}
+	c := &m.controls[idx]
+	if percent < 0 {
+		percent = 0
+	}
+	if percent > 100 {
+		percent = 100
+	}
+
+	if c.isVolume {
+		if err := system.SetVolume(percent); err == nil {
+			c.value = percent
+			m.Config.Update(func(cfg *config.Config) { cfg.Audio.LastVolume = percent })
+		}
+	} else if m.DisplayMgr != nil {
+		if err := m.DisplayMgr.SetBrightness(c.dispIdx, percent); err == nil {
+			c.value = percent
 			m.saveDisplayConfig()
 		}
-	case components.SectionAudio:
-		m.Audio.SetVolume(percent)
-		m.Config.Update(func(c *config.Config) {
-			c.Audio.LastVolume = m.Audio.Volume
-		})
 	}
-	return m
 }
 
 func (m Model) saveDisplayConfig() {
+	if m.DisplayMgr == nil {
+		return
+	}
 	m.Config.Update(func(c *config.Config) {
-		for _, d := range m.Displays.Displays {
+		for _, d := range m.DisplayMgr.GetAll() {
 			c.Displays[d.Name] = config.DisplayConfig{
 				LastBrightness: d.Brightness,
 				DDCID:          d.ID,
 			}
 		}
 	})
-}
-
-func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
-	// Mouse click handling for sidebar section switching
-	// Will be refined based on actual coordinates
-	return m, nil
-}
-
-func (m Model) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
-	// Scroll wheel adjusts focused control by 1%
-	return m, nil
 }
 
 func (m Model) View() tea.View {
@@ -330,54 +339,116 @@ func (m Model) View() tea.View {
 		return v
 	}
 
-	// Help overlay takes over the entire screen
 	if m.Help.Visible {
 		v := tea.NewView(m.Help.View(m.Theme))
 		v.AltScreen = true
-		v.MouseMode = tea.MouseModeCellMotion
 		return v
 	}
 
-	// Main layout
-	contentHeight := m.Height - 1 // 1 for status bar
-	if contentHeight < 1 {
-		contentHeight = 1
+	t := m.Theme
+
+	// Title
+	titleStyle := lipgloss.NewStyle().
+		Foreground(t.Accent).
+		Bold(true)
+
+	themeTag := lipgloss.NewStyle().
+		Foreground(t.TextMuted).
+		Italic(true)
+
+	modeTag := lipgloss.NewStyle().
+		Foreground(t.Accent)
+
+	modeStr := "VIM"
+	if !m.VimMode {
+		modeStr = "STD"
 	}
 
-	collapsed := m.Width < 60
+	header := titleStyle.Render("luminux") + "  " +
+		themeTag.Render(t.Name) + "  " +
+		modeTag.Render(modeStr)
 
-	// Sidebar
-	sidebar := m.Sidebar.View(m.Theme, contentHeight, collapsed)
+	// Controls
+	var lines []string
+	lines = append(lines, header)
+	lines = append(lines, "")
 
-	// Main panel content based on active section
-	var mainContent string
-	switch m.Sidebar.Active {
-	case components.SectionDisplays:
-		mainContent = m.Displays.View(m.Theme, m.Width-m.Sidebar.Width)
-	case components.SectionAudio:
-		mainContent = m.Audio.View(m.Theme, m.Width-m.Sidebar.Width)
-	case components.SectionSettings:
-		mainContent = m.Settings.View(m.Theme, m.Config.Get(), m.Width-m.Sidebar.Width)
+	sliderWidth := m.Width - 22 // label + value + padding
+	if sliderWidth < 10 {
+		sliderWidth = 10
+	}
+	if sliderWidth > 50 {
+		sliderWidth = 50
 	}
 
-	// Main panel styling
-	mainStyle := lipgloss.NewStyle().
-		Background(m.Theme.BgPrimary).
-		Foreground(m.Theme.TextPrimary).
+	for i, c := range m.controls {
+		s := components.SliderModel{
+			Label:   c.label,
+			Tag:     c.tag,
+			Value:   c.value,
+			Focused: i == m.focused,
+			Width:   sliderWidth,
+			Muted:   c.muted,
+			Error:   c.errMsg,
+		}
+		lines = append(lines, s.View(t))
+		if i < len(m.controls)-1 {
+			lines = append(lines, "")
+		}
+	}
+
+	if len(m.controls) == 0 {
+		noDisp := lipgloss.NewStyle().Foreground(t.TextMuted)
+		lines = append(lines, noDisp.Render("  No displays detected. Press r to re-scan."))
+	}
+
+	// Status line
+	lines = append(lines, "")
+
+	keyStyle := lipgloss.NewStyle().Foreground(t.TextMuted)
+	accentKey := lipgloss.NewStyle().Foreground(t.Accent)
+	sep := lipgloss.NewStyle().Foreground(t.Border).Render(" · ")
+
+	var hints string
+	if m.VimMode {
+		hints = accentKey.Render("j/k") + keyStyle.Render(" nav") + sep +
+			accentKey.Render("h/l") + keyStyle.Render(" adj") + sep +
+			accentKey.Render("m") + keyStyle.Render(" mute") + sep +
+			accentKey.Render("t") + keyStyle.Render(" theme") + sep +
+			accentKey.Render("?") + keyStyle.Render(" help") + sep +
+			accentKey.Render("q") + keyStyle.Render(" quit")
+	} else {
+		hints = accentKey.Render("↑↓") + keyStyle.Render(" nav") + sep +
+			accentKey.Render("←→") + keyStyle.Render(" adj") + sep +
+			accentKey.Render("m") + keyStyle.Render(" mute") + sep +
+			accentKey.Render("t") + keyStyle.Render(" theme") + sep +
+			accentKey.Render("?") + keyStyle.Render(" help") + sep +
+			accentKey.Render("q") + keyStyle.Render(" quit")
+	}
+	lines = append(lines, hints)
+
+	content := strings.Join(lines, "\n")
+
+	// Box the content
+	boxStyle := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(t.Border).
 		Padding(1, 2).
-		Width(m.Width - m.Sidebar.Width).
-		Height(contentHeight)
+		Width(m.Width - 2)
 
-	main := mainStyle.Render(mainContent)
+	box := boxStyle.Render(content)
 
-	// Compose layout
-	body := lipgloss.JoinHorizontal(lipgloss.Top, sidebar, main)
-	statusBar := m.StatusBar.View(m.Theme)
-
-	screen := lipgloss.JoinVertical(lipgloss.Left, body, statusBar)
+	// Center vertically
+	screen := lipgloss.Place(m.Width, m.Height, lipgloss.Center, lipgloss.Center, box,
+		lipgloss.WithWhitespaceStyle(lipgloss.NewStyle().Background(t.BgPrimary)),
+	)
 
 	v := tea.NewView(screen)
 	v.AltScreen = true
 	v.MouseMode = tea.MouseModeCellMotion
+
+	// Debug: show control count
+	_ = fmt.Sprintf("%d controls", len(m.controls))
+
 	return v
 }

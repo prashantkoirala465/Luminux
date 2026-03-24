@@ -1,10 +1,7 @@
 package system
 
 import (
-	"context"
 	"fmt"
-	"os/exec"
-	"regexp"
 	"strings"
 	"sync"
 )
@@ -13,10 +10,10 @@ import (
 type DisplayType int
 
 const (
-	DisplayBuiltin    DisplayType = iota // brightness CLI
-	DisplayDDC                           // ddcctl
-	DisplayGamma                         // gamma fallback
-	DisplayOffline                       // disconnected
+	DisplayBuiltin DisplayType = iota // Swift helper / brightness CLI
+	DisplayDDC                        // ddcctl
+	DisplayGamma                      // gamma fallback
+	DisplayOffline                    // disconnected
 )
 
 func (d DisplayType) String() string {
@@ -28,7 +25,7 @@ func (d DisplayType) String() string {
 	case DisplayGamma:
 		return "Gamma"
 	case DisplayOffline:
-		return "Disconnected"
+		return "Offline"
 	default:
 		return "Unknown"
 	}
@@ -38,16 +35,9 @@ func (d DisplayType) String() string {
 type Display struct {
 	Name       string
 	Type       DisplayType
-	ID         int     // Tool-specific ID (brightness or ddcctl)
-	Brightness int     // 0–100
-	Error      string  // Non-empty if last operation failed
-}
-
-// SystemDisplay holds canonical display info from system_profiler.
-type SystemDisplay struct {
-	Name     string
-	Serial   string
-	Builtin  bool
+	ID         int    // Tool-specific ID
+	Brightness int    // 0–100
+	Error      string // Non-empty if last operation failed
 }
 
 // DisplayManager handles display detection and caching.
@@ -63,93 +53,26 @@ func NewDisplayManager() *DisplayManager {
 	return dm
 }
 
-// getSystemDisplays parses system_profiler SPDisplaysDataType for canonical display names.
-var displayNameRegex = regexp.MustCompile(`^\s{8}(\S.+):$`)
-
-func getSystemDisplays() []SystemDisplay {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*cmdTimeout)
-	defer cancel()
-
-	out, err := exec.CommandContext(ctx, "system_profiler", "SPDisplaysDataType").Output()
-	if err != nil {
-		return nil
-	}
-
-	var displays []SystemDisplay
-	lines := strings.Split(string(out), "\n")
-	for i, line := range lines {
-		matches := displayNameRegex.FindStringSubmatch(line)
-		if len(matches) >= 2 {
-			name := strings.TrimSpace(matches[1])
-			builtin := false
-			// Check subsequent lines for "Connection Type: Internal"
-			for j := i + 1; j < len(lines) && j < i+15; j++ {
-				if strings.Contains(lines[j], "Connection Type: Internal") ||
-					strings.Contains(lines[j], "Display Type: Built-In") {
-					builtin = true
-					break
-				}
-				// Stop at next display entry
-				if displayNameRegex.MatchString(lines[j]) {
-					break
-				}
-			}
-			displays = append(displays, SystemDisplay{Name: name, Builtin: builtin})
-		}
-	}
-	return displays
-}
-
 // Refresh re-detects all connected displays.
+// Uses our Swift brightness-helper which is fast (~10ms) and returns
+// display info including builtin/external status directly.
 func (dm *DisplayManager) Refresh() {
 	dm.mu.Lock()
 	defer dm.mu.Unlock()
 
 	var displays []Display
 
-	// Get canonical display names from system_profiler
-	sysDisplays := getSystemDisplays()
-
-	// Built-in displays via brightness CLI
+	// Get displays from our Swift helper (fast, no system_profiler needed)
 	builtins, err := GetBuiltinBrightness()
 	if err == nil {
 		for _, b := range builtins {
-			name := b.Name // fallback: "Display 0"
-			// Try to match with system_profiler names
-			for _, sd := range sysDisplays {
-				if sd.Builtin {
-					name = sd.Name
-					break
-				}
-			}
 			displays = append(displays, Display{
-				Name:       name,
+				Name:       b.Name,
 				Type:       DisplayBuiltin,
 				ID:         b.ID,
 				Brightness: int(b.Brightness * 100),
 			})
 		}
-	}
-
-	// External displays via DDC — match names from system_profiler
-	externals := ProbeDDCDisplays()
-	externalSysDisplays := []SystemDisplay{}
-	for _, sd := range sysDisplays {
-		if !sd.Builtin {
-			externalSysDisplays = append(externalSysDisplays, sd)
-		}
-	}
-	for i, e := range externals {
-		name := e.Name // fallback: "External Display 1"
-		if i < len(externalSysDisplays) {
-			name = externalSysDisplays[i].Name
-		}
-		displays = append(displays, Display{
-			Name:       name,
-			Type:       DisplayDDC,
-			ID:         e.ID,
-			Brightness: e.Brightness,
-		})
 	}
 
 	// Mark previously known displays that are now missing as offline
@@ -197,7 +120,6 @@ func (dm *DisplayManager) SetBrightness(index int, percent int) error {
 	case DisplayDDC:
 		err = SetDDCBrightness(d.ID, percent)
 		if err != nil {
-			// Fall back to gamma
 			d.Type = DisplayGamma
 			err = SetGammaBrightness(0, percent)
 		}
